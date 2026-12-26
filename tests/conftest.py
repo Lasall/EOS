@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -374,8 +375,8 @@ def cfg_non_existent(request):
 @pytest.fixture(scope="session")
 def cec_databases_build(
     tmp_path_factory: pytest.TempPathFactory,
-) -> Callable[[], tuple[pd.DataFrame, pd.DataFrame]]:
-    """Provide a function that returns the CEC module and inverter databases of EOS.
+) -> Callable[[], tuple[pd.DataFrame, pd.DataFrame, Path]]:
+    """Provide a function that returns the CEC module and inverter databases and their folder.
 
     The first call builds them from the CSV files in about 2 s, later calls return the same ones.
     Most tests need no database and do not have to wait for the build.
@@ -386,7 +387,7 @@ def cec_databases_build(
     update_cec_database = pvforecastpvlib._update_cec_database
 
     @functools.cache
-    def build() -> tuple[pd.DataFrame, pd.DataFrame]:
+    def build() -> tuple[pd.DataFrame, pd.DataFrame, Path]:
         folder = tmp_path_factory.mktemp("cec")
         modules_path = folder / "cec_modules.pbz2"
         inverters_path = folder / "cec_inverters.pbz2"
@@ -398,15 +399,23 @@ def cec_databases_build(
         return (
             pvforecastpvlib._read_cec_database(modules_path),
             pvforecastpvlib._read_cec_database(inverters_path),
+            folder,
         )
 
-    return build
+    lock = threading.Lock()
+
+    def build_once() -> tuple[pd.DataFrame, pd.DataFrame, Path]:
+        # Two threads that ask first must not build at the same time
+        with lock:
+            return build()
+
+    return build_once
 
 
 @pytest.fixture(autouse=True)
 def cec_databases(
     monkeypatch: pytest.MonkeyPatch,
-    cec_databases_build: Callable[[], tuple[pd.DataFrame, pd.DataFrame]],
+    cec_databases_build: Callable[[], tuple[pd.DataFrame, pd.DataFrame, Path]],
 ) -> None:
     """Let every test share the CEC databases, built when the first test asks for them.
 
